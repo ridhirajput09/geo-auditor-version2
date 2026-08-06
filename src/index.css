@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Custom subtle scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+/* Comprehensive Print Optimization Rules */
+@media print {
+  /* Hide interactive navigation, header, buttons, modals from print */
+  nav, footer, .no-print, button, iframe {
+    display: none !important;
+  }
+
+  body {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  /* Convert dark elements to clear, crisp printable light contrast */
+  .dark {
+    color-scheme: light !important;
+  }
+
+  /* Ensure containers do not hide content behind scrollbars or fixed heights */
+  .overflow-hidden, .overflow-x-auto, .overflow-y-auto {
+    overflow: visible !important;
+  }
+
+  /* Prevent page cuts right in the middle of card sections */
+  div[class*="rounded-3xl"], div[class*="rounded-2xl"], section, article {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Simplify shadows for crisp printer ink */
+  * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+}
+
+

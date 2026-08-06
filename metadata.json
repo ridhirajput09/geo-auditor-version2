@@ -1,0 +1,6 @@
+{
+  "name": "GEO Insight",
+  "description": "AI Search & Recommendation Intelligence Platform. Discover why competitors are chosen and how to become the recommended answer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
