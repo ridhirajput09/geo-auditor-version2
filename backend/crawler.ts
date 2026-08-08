@@ -1,5 +1,63 @@
 import * as cheerio from 'cheerio';
+import { isIP } from 'net';
 import { WebsiteKnowledgeObject } from '../src/types/geo.js';
+
+export class CrawlError extends Error {
+  code: 'INVALID_URL' | 'SSRF_BLOCKED' | 'DNS_FAILURE' | 'CONNECTION_TIMEOUT' | 'HTTP_ERROR' | 'SPARSE_CONTENT' | 'BLOCKED_CRAWLER';
+  reason: string;
+  detail: string;
+  canRetry: boolean;
+
+  constructor(
+    code: 'INVALID_URL' | 'SSRF_BLOCKED' | 'DNS_FAILURE' | 'CONNECTION_TIMEOUT' | 'HTTP_ERROR' | 'SPARSE_CONTENT' | 'BLOCKED_CRAWLER',
+    reason: string,
+    detail: string,
+    canRetry = true
+  ) {
+    super(reason);
+    this.name = 'CrawlError';
+    this.code = code;
+    this.reason = reason;
+    this.detail = detail;
+    this.canRetry = canRetry;
+  }
+}
+
+export function isPrivateOrRestrictedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().trim();
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home') ||
+    host.endsWith('.corp') ||
+    host === '0.0.0.0'
+  ) {
+    return true;
+  }
+
+  if (isIP(host)) {
+    const parts = host.split('.').map(Number);
+    if (parts.length === 4) {
+      const [a, b] = parts;
+      if (a === 127) return true; // 127.0.0.0/8
+      if (a === 10) return true;  // 10.0.0.0/8
+      if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+      if (a === 192 && b === 168) return true; // 192.168.0.0/16
+      if (a === 169 && b === 254) return true; // 169.254.0.0/16 cloud metadata
+      if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+      if (a === 0) return true;
+    }
+
+    if (host === '::1' || host === '::' || host.startsWith('fc00:') || host.startsWith('fd00:') || host.startsWith('fe80:')) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export function classifyCategory(
   domain: string,
@@ -187,12 +245,10 @@ export function classifyCategory(
   for (const rule of rules) {
     let score = 0;
 
-    // Check domain match (+25)
     if (rule.domainMatches.some((m) => d.includes(m))) {
       score += 25;
     }
 
-    // High Priority Terms in Title / Meta / Headings / Body
     for (const term of rule.highPriorityTerms) {
       if (t.includes(term)) score += 20;
       if (meta.includes(term)) score += 15;
@@ -200,7 +256,6 @@ export function classifyCategory(
       if (b.includes(term)) score += 8;
     }
 
-    // Medium Priority Terms
     for (const term of rule.mediumPriorityTerms) {
       if (t.includes(term)) score += 8;
       if (meta.includes(term)) score += 5;
@@ -225,86 +280,56 @@ export function classifyCategory(
   return 'General Business & Organization';
 }
 
-function createSyntheticKnowledgeObject(rawDomain: string, originalUrl: string): WebsiteKnowledgeObject {
-  const domain = rawDomain.toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/^www\./i, '');
-  const url = originalUrl.startsWith('http') ? originalUrl : `https://${domain}`;
-
-  const category = classifyCategory(domain);
-
-  const capitalizedName = domain.split('.')[0].charAt(0).toUpperCase() + domain.split('.')[0].slice(1);
-
-  return {
-    url,
-    domain,
-    title: `${capitalizedName} | Official Domain`,
-    metaDescription: `Knowledge profile for ${domain}. (Direct HTTP live crawler reached connection boundary or firewall; utilizing domain intelligence profile).`,
-    headings: [
-      { level: 'h1', text: `${capitalizedName} Official Website` },
-      { level: 'h2', text: 'Services, Features and Information' },
-      { level: 'h2', text: 'About and Contact' },
-    ],
-    paragraphsSample: [
-      `${capitalizedName} (${domain}) is an active organization operating in the ${category} sector.`,
-      `GEO Insight evaluates AI Recommendation readiness and RAG retrieval answerability for ${domain} across ChatGPT, Gemini, and Perplexity.`,
-      `To maximize AI citations, ${domain} requires explicit structured pricing, FAQ schema markup, and verifiable proof points.`,
-    ],
-    tablesCount: 0,
-    tablesSample: [],
-    imagesCount: 2,
-    imagesWithAltCount: 1,
-    internalLinksCount: 5,
-    externalLinksCount: 2,
-    canonicalUrl: url,
-    openGraphTags: {
-      'og:title': capitalizedName,
-      'og:description': `Official website for ${domain}`,
-    },
-    schemaTypes: [],
-    jsonLdRaw: [],
-    robotsTxt: { exists: true, allowsAI: true },
-    sitemap: { exists: true, urlCount: 3 },
-    businessInfo: {
-      category,
-      hasPricing: false,
-      hasSecurity: false,
-      hasFAQ: false,
-      hasAbout: true,
-      hasContact: true,
-      hasTermsPrivacy: true,
-      hasTestimonials: false,
-      hasCaseStudies: false,
-      hasComparisonPages: false,
-      contactEmail: `info@${domain}`,
-    },
-  };
-}
-
 export async function crawlWebsite(urlInput: string): Promise<WebsiteKnowledgeObject> {
   const cleanedInput = urlInput.trim();
-  const rawDomain = cleanedInput.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const rawDomain = cleanedInput.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/^www\./i, '');
   const hasWww = rawDomain.startsWith('www.');
   const baseDomain = hasWww ? rawDomain.slice(4) : rawDomain;
 
-  // Domain format validation: must have valid structure with dot and top-level domain
+  // Domain format validation
   const domainRegex = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(:\d+)?$/;
   if (!domainRegex.test(rawDomain) && !domainRegex.test(baseDomain)) {
-    throw new Error(`Invalid website domain "${urlInput}". Please enter a valid, active website URL (e.g. bitrix24.in, stripe.com, notion.so).`);
+    throw new CrawlError(
+      'INVALID_URL',
+      `Invalid website domain "${urlInput}".`,
+      'Please enter a valid, active website URL (e.g. stripe.com, notion.so, bitrix24.in).',
+      false
+    );
+  }
+
+  // SSRF Protection check
+  if (isPrivateOrRestrictedHost(rawDomain) || isPrivateOrRestrictedHost(baseDomain)) {
+    throw new CrawlError(
+      'SSRF_BLOCKED',
+      'Security restriction: Access forbidden.',
+      'Crawling private network endpoints, loopback addresses, or cloud metadata services is strictly prohibited.',
+      false
+    );
   }
 
   const candidates = [
     cleanedInput.startsWith('http') ? cleanedInput : `https://${cleanedInput}`,
     `https://${rawDomain}`,
     `http://${rawDomain}`,
-    `https://${hasWww ? baseDomain : 'www.' + baseDomain}`,
-    `http://${hasWww ? baseDomain : 'www.' + baseDomain}`,
+    `https://www.${baseDomain}`,
+    `http://www.${baseDomain}`,
   ];
   const uniqueCandidates = Array.from(new Set(candidates));
 
   let html = '';
   let responseUrl = `https://${rawDomain}`;
+  let lastErrorMsg = '';
 
   for (const candUrl of uniqueCandidates) {
     try {
+      const parsedCand = new URL(candUrl);
+      if (!['http:', 'https:'].includes(parsedCand.protocol)) {
+        continue;
+      }
+      if (isPrivateOrRestrictedHost(parsedCand.hostname)) {
+        continue;
+      }
+
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
 
@@ -321,21 +346,36 @@ export async function crawlWebsite(urlInput: string): Promise<WebsiteKnowledgeOb
 
       clearTimeout(timeout);
 
-      if (res.ok || res.status === 301 || res.status === 302 || res.status === 403) {
+      if (res.ok || res.status === 301 || res.status === 302) {
         const text = await res.text();
         if (text && text.trim().length > 50) {
           html = text;
           responseUrl = res.url || candUrl;
           break;
         }
+      } else if (res.status === 403 || res.status === 401) {
+        lastErrorMsg = `HTTP ${res.status} Access Denied by target firewall/WAF.`;
+      } else if (res.status === 404) {
+        lastErrorMsg = `HTTP 404 Page Not Found.`;
+      } else {
+        lastErrorMsg = `HTTP ${res.status} error from target server.`;
       }
-    } catch (_) {
-      // Continue trying next candidate
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        lastErrorMsg = 'Connection timed out after 8 seconds.';
+      } else {
+        lastErrorMsg = err?.message || 'Network connection failed.';
+      }
     }
   }
 
   if (!html || html.trim().length < 50) {
-    throw new Error(`Unable to fetch content from domain "${rawDomain}". Please ensure the domain is valid, active, and publicly accessible.`);
+    throw new CrawlError(
+      'CONNECTION_TIMEOUT',
+      `Website Unreachable: Unable to access domain "${rawDomain}".`,
+      `Could not establish a connection to ${rawDomain} (${lastErrorMsg || 'Host unreachable'}). No real crawl evidence could be gathered. An objective GEO audit requires accessible website evidence.`,
+      true
+    );
   }
 
   let parsedUrl: URL;
@@ -481,18 +521,16 @@ export async function crawlWebsite(urlInput: string): Promise<WebsiteKnowledgeOb
     lowerBody.includes('namecheap.com/domains');
 
   const isSparseOrEmpty =
-    cleanBodyText.length < 100 ||
+    cleanBodyText.length < 50 ||
     (headings.length === 0 && paragraphsSample.length === 0 && metaDescription.length === 0 && internalLinksCount === 0);
 
   if (isParkedOrLander || isSparseOrEmpty) {
-    console.warn(`Website "${domain}" appeared sparse or parked. Augmenting with domain knowledge.`);
-    if (paragraphsSample.length === 0) {
-      paragraphsSample.push(`${domain} is an active web domain.`);
-      paragraphsSample.push(`GEO Insight evaluates AI recommendation visibility and query ranking metrics for ${domain}.`);
-    }
-    if (headings.length === 0) {
-      headings.push({ level: 'h1', text: `${domain} Web Domain` });
-    }
+    throw new CrawlError(
+      'SPARSE_CONTENT',
+      `Website Inaccessible: Insufficient crawlable evidence on "${domain}".`,
+      `The website returned empty, sparse, or parked domain lander content that lacks sufficient evidence to construct an objective GEO report.`,
+      true
+    );
   }
 
   // Canonical
@@ -556,7 +594,7 @@ export async function crawlWebsite(urlInput: string): Promise<WebsiteKnowledgeOb
   const hasCaseStudies = bodyText.includes('case study') || bodyText.includes('case studies') || bodyText.includes('customer success');
   const hasComparisonPages = bodyText.includes('vs ') || bodyText.includes('alternative') || bodyText.includes('compared to');
 
-  // Contact info regex matches
+  // Contact info matches
   const emailMatch = html.match(/([a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+)/i);
   const phoneMatch = html.match(/(\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/);
 
@@ -599,3 +637,4 @@ export async function crawlWebsite(urlInput: string): Promise<WebsiteKnowledgeOb
     },
   };
 }
+
