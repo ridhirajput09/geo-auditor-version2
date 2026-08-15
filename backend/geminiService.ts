@@ -172,7 +172,7 @@ function safeParseJSON(text: string): any {
     cleaned = cleaned.substring(firstBrace, lastBrace + 1);
   }
 
-  // Attempt 1: Direct JSON parse
+  
   try {
     return JSON.parse(cleaned);
   } catch (_) {}
